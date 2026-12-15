@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<plugins xmlns="urn:org.androidaudioplugin.core">
+  <plugin name="TONE3000 AAP" category="Effect" developer="TONE3000"
+      unique-id="juceaap:54334b30" library="libTONE3000_Standalone.so"
+      entrypoint="GetJuceAAPFactoryStandalone"
+      gui:ui-view-factory="org.androidaudioplugin.juce.JuceAudioPluginViewFactory"
+      xmlns:gui="urn://androidaudioplugin.org/extensions/gui" >
+    <extensions bom="0.12.3" />
+  </plugin>
+</plugins>

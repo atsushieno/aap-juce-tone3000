@@ -1,0 +1,199 @@
+diff --git a/.gitignore b/.gitignore
+index 0066626..52d81e9 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -25,3 +25,5 @@ notes/
+ build-ui/
+ build-ui-release/
+ build-ui-linux/
++.aap-juce/
++.stamp-app
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f1144a5..d0d88e2 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1,5 +1,10 @@
+ cmake_minimum_required(VERSION 3.22.1)
+ 
++get_filename_component(app_source "${CMAKE_CURRENT_LIST_DIR}" REALPATH)
++add_subdirectory("${app_source}/../aap-juce" "${CMAKE_CURRENT_BINARY_DIR}/aap-juce" EXCLUDE_FROM_ALL)
++aap_juce_configure(JUCE_SOURCE_DIR libs/juce SOURCE_CACHE "${CPM_SOURCE_CACHE}" ICON plugin/icon/icon.png
++    JUCE_CPM_ARGS NAME JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git GIT_TAG 9.0.7 CUSTOM_CACHE_KEY aap-tone3000-9.0.7)
++
+ # Minimum macOS version the binaries will run on. Must be set BEFORE project(),
+ # otherwise CMake defaults it to the build machine's own macOS version and the
+ # app refuses to launch on anything older ("compatibility" dialog, e.g. built
+@@ -56,6 +61,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT T3K_IOS)
+         "for the deployment-target floor.")
+ endif()
+ 
++# The TONE3000 publishable key of this port. It is not a secret (it ships in the binary).
++# plugin/ui/NativeUi.cmake reads it from the environment, which can still override it.
++if (ANDROID AND "$ENV{T3K_PUBLISHABLE_KEY}" STREQUAL "")
++    set(ENV{T3K_PUBLISHABLE_KEY} "t3k_pub_RJZeToriwgpXJYPALGGlxSvQ0s6FizWi")
++endif()
++
+ set(CMAKE_CXX_STANDARD 20)
+ set(LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/libs)
+ 
+@@ -68,7 +79,10 @@ set(LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/libs)
+ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+ 
+ # Download CPM package manager
+-include(cmake/cpm.cmake) 
++# (Android: aap-juce fetches JUCE, and nothing else is fetched.)
++if (NOT ANDROID)
++include(cmake/cpm.cmake)
++endif()
+ 
+ # Linux: FreeType is linked statically into every GUI binary instead of
+ # resolved from the host at load time (issue #181). JUCE's juce_graphics
+@@ -99,7 +113,7 @@ include(cmake/cpm.cmake)
+ # 2.13.2 the ubuntu-24.04 CI image was already building against, so glyph
+ # rendering is unchanged. Desktop Linux only: HEADLESS builds take the
+ # find_package(JUCE) route and macOS / Windows / iOS never touch FreeType.
+-if (UNIX AND NOT APPLE AND NOT HEADLESS)
++if (UNIX AND NOT APPLE AND NOT ANDROID AND NOT HEADLESS)
+     CPMAddPackage(
+         NAME freetype
+         GITHUB_REPOSITORY freetype/freetype
+@@ -151,14 +165,8 @@ if (UNIX AND NOT APPLE AND NOT HEADLESS)
+     message(STATUS "FreeType 2.13.3 linked statically into the Linux GUI targets (fontconfig stays dynamic)")
+ endif()
+ 
+-# Download JUCE using CPM
+-CPMAddPackage(
+-    NAME JUCE
+-    GIT_TAG 9.0.7
+-    VERSION 9.0.7
+-    GITHUB_REPOSITORY juce-framework/JUCE
+-    SOURCE_DIR ${LIB_DIR}/juce
+-)
++# JUCE is fetched (and patched for AAP) by aap_juce_configure() into libs/juce.
++add_subdirectory(${LIB_DIR}/juce "${CMAKE_CURRENT_BINARY_DIR}/JUCE")
+ 
+ # JUCE source patches (idempotent, configure time; JUCE lives in the
+ # gitignored libs/). Reconfiguring skips applied patches, and incompatible
+@@ -390,8 +398,9 @@ endif()
+ # store in the same folder is named preferences.settings (see
+ # ProcessorState.cpp), so the two files cannot collide. Idempotent
+ # configure-time patch, same rationale as the patches above.
++# Android: aap-juce patches this file too and verifies it; leave it alone.
+ set(_juce_standalone_cpp "${LIB_DIR}/juce/modules/juce_audio_plugin_client/juce_audio_plugin_client_Standalone.cpp")
+-if (EXISTS "${_juce_standalone_cpp}")
++if (EXISTS "${_juce_standalone_cpp}" AND NOT ANDROID)
+     file(READ "${_juce_standalone_cpp}" _juce_standalone_cpp_src)
+     if (NOT _juce_standalone_cpp_src MATCHES "T3K_SETTINGS_IN_APP_FOLDER")
+         if (_juce_standalone_cpp_src MATCHES "\r\n")
+@@ -823,6 +832,7 @@ void AccessibilityHandler::postAnnouncement (const String& announcementString, A
+ endif()
+ 
+ # Download GoogleTest Framework using CPM
++if (NOT ANDROID)
+ CPMAddPackage(
+     NAME GOOGLETEST
+     GITHUB_REPOSITORY google/googletest
+@@ -832,6 +842,7 @@ CPMAddPackage(
+     OPTIONS
+         "INSTALL_GTEST OFF"
+ )
++endif()
+ 
+ enable_testing() # Allow running build tests
+ 
+@@ -844,7 +855,7 @@ add_subdirectory(plugin) # Add plugin project
+ # The DSP suite is a host-run console binary (it reads test assets off the
+ # build machine's disk and is driven by script/test-dsp.sh). Cross-compiling it
+ # for iOS produces something that cannot be run, so keep it out of that build.
+-if (NOT T3K_IOS)
++if (NOT T3K_IOS AND NOT ANDROID)
+     add_subdirectory(test)   # DSP test suite (DspTests, see script/test-dsp.sh)
+     add_subdirectory(tools)  # maintainer utilities (PresetTool), EXCLUDE_FROM_ALL
+ endif()
+diff --git a/plugin/CMakeLists.txt b/plugin/CMakeLists.txt
+index 11caa02..b1a0434 100644
+--- a/plugin/CMakeLists.txt
++++ b/plugin/CMakeLists.txt
+@@ -61,6 +61,15 @@ if (T3K_IOS)
+     set(BUILD_CLAP OFF)
+ endif()
+ 
++# Android (AAP): only the Standalone format; AAP loads the plugin through it
++# (GetJuceAAPFactoryStandalone).
++if (ANDROID)
++    set(_plugin_formats "")
++    set(BUILD_AAX OFF)
++    set(BUILD_LV2 OFF)
++    set(BUILD_CLAP OFF)
++endif()
++
+ # Build for Desktop or Embedded
+ if (NOT HEADLESS)
+     list(APPEND _plugin_formats "Standalone")   # Add Standalone format
+@@ -442,7 +451,7 @@ if (NOT HEADLESS)
+     else()
+         # Space passthrough to the host DAW (see WindowKeyEvents.cpp).
+         target_sources(${PROJECT_NAME} PRIVATE src/WindowKeyEvents.cpp)
+-        if (UNIX)
++        if (UNIX AND NOT ANDROID)
+             # JUCE dlopens libX11 instead of linking it; the direct Xlib
+             # calls in WindowKeyEvents.cpp need the real link.
+             find_package(X11 REQUIRED)
+@@ -522,9 +531,9 @@ target_link_libraries(${PROJECT_NAME}
+         # Linux: flags and library must be separate link items. A single
+         # "-Wl,--whole-archive,NAM,-Wl,..." item gets comma-split by the GCC
+         # driver, passing a literal "-Wl" to ld ("unrecognized option '-Wl'").
+-        $<$<PLATFORM_ID:Linux>:-Wl,--whole-archive>
+-        $<$<PLATFORM_ID:Linux>:NAM>
+-        $<$<PLATFORM_ID:Linux>:-Wl,--no-whole-archive>
++        $<$<PLATFORM_ID:Linux,Android>:-Wl,--whole-archive>
++        $<$<PLATFORM_ID:Linux,Android>:NAM>
++        $<$<PLATFORM_ID:Linux,Android>:-Wl,--no-whole-archive>
+         # Windows (MSVC): /WHOLEARCHIVE is the equivalent; without it the
+         # linker drops the objects holding the self-registering config parsers
+         # ("No config parser registered for architecture ..." at NAM load).
+@@ -543,6 +552,8 @@ add_dependencies(${PROJECT_NAME} NAM)
+ # so a change to NAM alone would leave the old binaries in place.
+ set_property(TARGET ${PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS $<TARGET_FILE:NAM>)
+ 
++aap_juce_plugin(TARGET ${PROJECT_NAME})
++
+ # No browser engine anywhere in the plugin: the UI is drawn by JUCE, so
+ # juce_gui_extra's WebBrowserComponent (and its WebKitGTK / WebView2 runtime
+ # dependencies) stays out of the build. Likewise the vendored libwebp
+@@ -572,7 +583,7 @@ endif()
+ # libcurl-gnutls.so.4, ...) at runtime, which exist on end-user systems
+ # without any -dev package. Build hosts need the curl headers
+ # (libcurl4-openssl-dev; CI installs it).
+-if (UNIX AND NOT APPLE)
++if (UNIX AND NOT APPLE AND NOT ANDROID)
+     target_compile_definitions(${PROJECT_NAME}
+         PUBLIC
+             JUCE_USE_CURL=1
+@@ -597,7 +608,7 @@ endif()
+ # (libjack-jackd2-dev; CI installs it). The JACK client name defaults to
+ # JucePlugin_Name ("TONE3000"). Gated on NOT HEADLESS so embedded
+ # toolchains don't grow a header dependency.
+-if (UNIX AND NOT APPLE AND NOT HEADLESS)
++if (UNIX AND NOT APPLE AND NOT ANDROID AND NOT HEADLESS)
+     target_compile_definitions(${PROJECT_NAME} PUBLIC JUCE_JACK=1)
+ endif()
+ 
+diff --git a/plugin/src/WindowKeyEvents.cpp b/plugin/src/WindowKeyEvents.cpp
+index 7ae7cba..6cce992 100644
+--- a/plugin/src/WindowKeyEvents.cpp
++++ b/plugin/src/WindowKeyEvents.cpp
+@@ -96,4 +96,13 @@ void forwardKeyToHost(void* nativeHandle, HostKey key) {
+ 
+ }  // namespace HostKeys
+ 
++#elif JUCE_ANDROID
++
++namespace HostKeys {
++
++// AAP: the host lives in another process; there is nothing to forward to.
++void forwardKeyToHost(void*, HostKey) {}
++
++}  // namespace HostKeys
++
+ #endif

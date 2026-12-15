@@ -1,0 +1,12 @@
+local.properties
+.idea
+.cxx
+build
+.gradle
+.kotlin
+dist
+.DS_Store
+.stamp-juce
+.stamp-app
+# staged from external/tone3000-plugin/plugin/icon/icon.png by prepareAapJuce
+app/src/main/res/drawable/ic_launcher.png
